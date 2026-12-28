@@ -29,6 +29,8 @@ By the end you'll have:
 10. [Troubleshooting](#10-troubleshooting)
 11. [Clean-up](#11-clean-up)
 
+Before you clean up, [check yourself](#check-yourself) with five exam-style questions.
+
 ---
 
 ## 1. The problem we're solving
@@ -318,6 +320,70 @@ traces
 | where severityLevel >= 3
 | order by timestamp desc
 ```
+
+## Check yourself
+
+Five exam-style questions (AZ-305 flavour: design choices, not button names). Pick an answer before you open it.
+
+**1.** Your function sits behind APIM on the **Consumption** tier. You must make sure the function only accepts calls that come through APIM, and you don't want to change tiers. What do you do?
+
+- A. Add an access restriction on the Function App allowing only APIM's outbound IP addresses
+- B. Turn on built-in authentication on the Function App, and have APIM call it with its managed identity (`authentication-managed-identity`)
+- C. Put a private endpoint on the function and integrate APIM into the same VNet
+- D. Rotate the function key every week
+
+<details><summary>Answer</summary>
+
+**B.** It's an identity gate: the function only accepts Entra tokens, and only APIM can get one for it. A fails because Consumption has no dedicated outbound IPs. C needs an APIM tier with VNet support. D shortens the window for a leaked key but still leaves a side door.
+</details>
+
+**2.** `validate-jwt` uses the **v2.0** OpenID configuration URL. Calls with a fresh token fail, and the trace shows `IDX10205: Issuer validation failed` with an issuer of `https://sts.windows.net/<tenant>/`. What's the cleanest fix?
+
+- A. Remove the `openid-config` element
+- B. Set `requestedAccessTokenVersion` to `2` in the API's app registration manifest, then get a new token
+- C. Add a client secret to the app registration
+- D. Change the failed validation code to 403
+
+<details><summary>Answer</summary>
+
+**B.** An `sts.windows.net` issuer means a **v1** token, but the v2 configuration expects `login.microsoftonline.com/<tenant>/v2.0`. The *API's* app registration decides the token version, so ask for v2 there. A would also remove the signing keys. C and D change nothing about the token.
+</details>
+
+**3.** After that change, calls fail with `IDX10214: Audience validation failed`. The policy lists only `api://<client-id>` as an audience. Why?
+
+- A. v2 tokens put the app's bare client ID in `aud`
+- B. The token has expired
+- C. The scope name is wrong
+- D. The caller's tenant is different
+
+<details><summary>Answer</summary>
+
+**A.** v1 tokens carry the Application ID URI (`api://…`) in `aud`, while v2 tokens carry the plain client ID. APIM compares the text exactly, so list both while you move over. An expired token gives a lifetime error, not an audience error.
+</details>
+
+**4.** What does APIM need in order to check that an Entra token is genuine?
+
+- A. A managed identity with the Directory Readers role
+- B. The app registration's client secret
+- C. Nothing extra: it downloads Entra's public signing keys from the OpenID configuration URL
+- D. A call to Microsoft Graph for every request
+
+<details><summary>Answer</summary>
+
+**C.** Entra signs every token with a private key and publishes the matching public keys. APIM checks the signature against those, then checks the issuer and audience. No identity, no secret and no call per request. Think of checking a passport's hologram rather than phoning the passport office.
+</details>
+
+**5.** A new requirement says each **signed-in person** may make 10 calls a minute. You're on Consumption. What's the right design?
+
+- A. Add `rate-limit calls="10" renewal-period="60"` to inbound
+- B. Move to a tier that supports `rate-limit-by-key`, and key it on the token's user ID claim
+- C. Lower the Function App's maximum instance count
+- D. Give every user their own subscription key
+
+<details><summary>Answer</summary>
+
+**B.** `rate-limit` counts per *subscription*, which is usually one per calling app, not per person, and `rate-limit-by-key` isn't available on Consumption. On a tier that has it, you can key on the user's ID from the token. C throttles everyone together. D works on paper but doesn't scale and mixes up apps and people.
+</details>
 
 ## 11. Clean-up
 
