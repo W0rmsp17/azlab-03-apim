@@ -1,6 +1,6 @@
 # Put API Management in front of an Azure Function
 
-### Sign-in, rate limiting and a hidden function key, step by step
+### Sign-in and a hidden function key, step by step
 
 This tutorial puts **Azure API Management (APIM)** in front of a serverless function so that **only signed-in people** can use it. It builds on a previous lab, [the valet key pattern with no storage keys](https://github.com/W0rmsp17/azlab-02-valetkey), but you don't need to have done that one: everything you need to deploy is in this repo.
 
@@ -9,7 +9,6 @@ By the end you'll have:
 - A Python Azure Function that hands out short-lived download links (a *user delegation SAS*) for files in a private blob container.
 - API Management in front of it, on the near-free **Consumption** tier.
 - An Entra ID check on every call (`validate-jwt`), so callers must present a valid sign-in token.
-- A rate limit, so no single app can hammer the function.
 - A function key that **no caller ever sees**, because only APIM knows it.
 
 > **Learning by prediction.** At a few points you'll see a *Stop and predict* box. Make a guess before you run the step, then open the answer. Being wrong first is where most of the learning happens.
@@ -26,11 +25,9 @@ By the end you'll have:
 6. [Import the function as an API](#6-import-the-function-as-an-api)
 7. [Register the API in Entra ID](#7-register-the-api-in-entra-id)
 8. [Require a sign-in token](#8-require-a-sign-in-token)
-9. [Add a rate limit](#9-add-a-rate-limit)
-10. [Call it end to end](#10-call-it-end-to-end)
-11. [Close the side door](#11-close-the-side-door)
-12. [Troubleshooting](#12-troubleshooting)
-13. [Clean-up](#13-clean-up)
+9. [Call it end to end](#9-call-it-end-to-end)
+10. [Troubleshooting](#10-troubleshooting)
+11. [Clean-up](#11-clean-up)
 
 ---
 
@@ -42,7 +39,7 @@ What we want instead is a **front desk**:
 
 ```
                  ┌──────────────────────── API Management ────────────────────────┐
- Caller ──token──▶  check Entra token ─▶ rate limit ─▶ add function key (hidden)  ├──▶ Azure Function ──▶ Storage
+ Caller ──token──▶  check Entra token ─────────────▶ add function key (hidden)  ├──▶ Azure Function ──▶ Storage
    ▲             └────────────────────────────────────────────────────────────────┘          │
    └──────────────────────────────── short-lived download link ◀────────────────────────────┘
 ```
@@ -73,7 +70,7 @@ What we want instead is a **front desk**:
 - **Azure Functions Flex Consumption and Storage:** cents at this scale.
 - **Entra ID app registration:** free.
 
-Delete everything when you're done (see [Clean-up](#13-clean-up)).
+Delete everything when you're done (see [Clean-up](#11-clean-up)).
 
 ---
 
@@ -237,17 +234,13 @@ What each part checks:
 A `401 Sign in required`, straight from APIM. The function never runs: check its **Invocations** tab and you won't see the call. That's the point of a gateway: bad requests are stopped at the door, not by your code.
 </details>
 
-## 9. Add a rate limit
+---
 
-Still in inbound, after `validate-jwt`, add:
+## 9. Call it end to end
 
-```xml
-<rate-limit calls="10" renewal-period="60" />
-```
+You'll need the **Azure CLI** on your own machine (not Cloud Shell; see Troubleshooting) and a subscription key: in APIM, open **Subscriptions** and copy the key of the built-in all-access subscription, or create a subscription to the product your API is in.
 
-That allows 10 calls per minute **per subscription**. Exceed it and APIM returns `429 Too Many Requests` with a `Retry-After` header.
-
-> **Why not limit per person?** The more flexible `rate-limit-by-key` policy (for example, keyed on the token's user ID) isn't available on the Consumption tier. On Basic v2 and above, you could limit each signed-in person individually.
+> **The APIM Test tab sends the subscription key for you**, so you only need to add the `Authorization` header there.
 
 <details>
 <summary><b>Stop and predict:</b> subscription key vs sign-in token. What's the difference, and do you need both?</summary>
@@ -255,19 +248,13 @@ That allows 10 calls per minute **per subscription**. Exceed it and APIM returns
 - The **subscription key** identifies the *calling application* (and which product it subscribed to). APIM uses it for per-app rate limits, quotas and analytics. It's an API key, so it's not proof of who the person is.
 - The **token** identifies the *person* (or service), is signed by Entra, expires, and carries their permissions.
 
-In this tutorial you use both: the subscription key for the rate limit, the token for who's allowed in. If you didn't need per-app limits, you could untick **Subscription required** on the API and rely on the token alone.
+In this tutorial you send both: the key because the API requires a subscription by default, the token for who's allowed in. The bonus lab uses the key for a per-app rate limit. If you didn't need per-app limits, you could untick **Subscription required** on the API and rely on the token alone.
 </details>
-
----
-
-## 10. Call it end to end
-
-You'll need the **Azure CLI** and a subscription key: in APIM, open **Subscriptions** and copy the key of the built-in all-access subscription, or create a subscription to the product your API is in.
 
 **Bash**
 
 ```bash
-az login
+az login --tenant <tenant-id>
 TOKEN=$(az account get-access-token \
   --scope "api://<api-client-id>/access_as_user" \
   --query accessToken -o tsv)
@@ -281,7 +268,7 @@ curl -s \
 **PowerShell**
 
 ```powershell
-az login
+az login --tenant <tenant-id>
 $token = az account get-access-token --scope "api://<api-client-id>/access_as_user" --query accessToken -o tsv
 
 Invoke-RestMethod `
@@ -300,26 +287,25 @@ Always wrap URLs in quotes in a terminal: an unquoted `&` tells the shell to run
 | Remove the `Authorization` header | `401 Sign in required` from APIM |
 | Send a token for a different scope (for example `https://graph.microsoft.com/.default`) | `401`: wrong audience |
 | Remove the subscription key | `401` about a missing subscription key |
-| Call 11 times in a minute | `429 Too Many Requests` |
+
+Debugging a `401`? In APIM's **Test** tab, press **Trace** instead of **Send**. The trace names the exact check that failed (issuer, audience, missing token).
 
 Want to see what's inside your token? Paste it into [jwt.ms](https://jwt.ms) and look at `aud`, `iss` and `scp`.
 
-## 11. Close the side door
-
-APIM is the front door, but is there a side door straight to the function?
-
-- **The function still requires a key** (its auth level is *Function*). The only key callers could use is the one APIM holds. So callers can't skip APIM unless they have a function key.
-- **Clean up any keys you shared while testing.** If you copied the *default* function key into a browser, chat or ticket during step 4, renew it on the function's **Function keys** page. APIM uses its own `apim-<name>` host key, so this won't break anything.
-- **Going further:** turn on built-in authentication (Easy Auth) on the Function App so it only accepts Entra tokens, and have APIM sign in to it with its own managed identity using the `authentication-managed-identity` policy. Then even a leaked function key isn't enough. Network-level locks (only accepting traffic from APIM's IP addresses or from a VNet) need a higher APIM tier, because Consumption has no dedicated outbound IPs.
-
 ---
 
-## 12. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `401` from APIM with a token you're sure is valid | Token audience or issuer doesn't match the policy, often a v1 token | Set `requestedAccessTokenVersion` to `2` in the manifest and get a fresh token; check `aud` and `iss` at jwt.ms |
 | `az account get-access-token` fails with a consent error (`AADSTS65001`) | The Azure CLI isn't authorised to request your scope | Add the Azure CLI as an authorised client application (step 7.3) |
+| `get-access-token` fails with "not a supported MSI token audience" | You're in Cloud Shell, which gets tokens from its own managed identity and only knows Azure's built-in audiences | Run the Azure CLI on your own machine |
+| `AADSTS500011`: resource principal not found in the tenant | The CLI is signed in to a different tenant | `az login --tenant <tenant-id>` |
+| Consent error persists after adding the CLI as a client | The CLI has never been granted the scope | `az login --tenant <tenant-id> --scope api://<api-client-id>/.default`, then get the token again |
+| Trace: `IDX10205` issuer validation failed, issuer `sts.windows.net` | The token is still v1 (often a cached one) | Check the manifest says `2`, run `az account clear`, sign in again and get a fresh token |
+| Trace: `IDX10214` audience validation failed | v2 tokens carry the bare client ID in `aud`; the policy only lists `api://...` | Keep both `<audience>` lines from step 8 and confirm they saved in the policy code view |
+| Trace: JWT not present | No `Authorization` header (the Test tab can drop it) | Add `Authorization: Bearer <token>` again |
 | `401` "missing subscription key" | Subscription required, no key sent | Send `Ocp-Apim-Subscription-Key`, or untick *Subscription required* |
 | `401` from the function, through APIM | APIM's key doesn't match, or the header name was changed | Header must be `x-functions-key`; check the named value matches the host key |
 | `404` from APIM | Wrong API suffix or operation path | Check the API's URL suffix and the operation's URL in APIM |
@@ -333,13 +319,21 @@ traces
 | order by timestamp desc
 ```
 
-## 13. Clean-up
+## 11. Clean-up
 
 1. Delete the **resource group**. That removes APIM, the Function App, storage and the managed identity.
 2. Delete the **app registration** in Entra ID. It doesn't live in a resource group, so deleting the group leaves it behind.
 3. Remove the role assignment you gave yourself if it was on a scope outside the resource group.
+4. If you pasted the function's *default* key anywhere while testing (a browser, chat or ticket) and you're keeping the app, renew it on the function's **Function keys** page. APIM uses its own `apim-<name>` host key, so nothing breaks.
 
 ---
+
+### Bonus lab (separate repo)
+
+Two hardening steps, kept out of this lab so it stays short:
+
+- **Rate limiting:** `rate-limit` per subscription, and why `rate-limit-by-key` (per person) isn't available on Consumption.
+- **Closing the side door:** making sure nobody can skip APIM and call the function directly, from key hygiene to Easy Auth with APIM's managed identity.
 
 ### Coming next
 
